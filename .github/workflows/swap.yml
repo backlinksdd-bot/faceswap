@@ -1,0 +1,50 @@
+name: swap
+on:
+  workflow_dispatch:
+    inputs:
+      job: { required: true }
+      model: { default: ghost_3_256 }
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+
+      - uses: actions/cache@v4
+        with:
+          path: facefusion/.assets
+          key: ff-assets-v1
+
+      - name: install
+        run: |
+          git clone --depth 1 https://github.com/facefusion/facefusion
+          cd facefusion
+          python install.py --onnxruntime default
+
+      - name: swap
+        run: |
+          cd facefusion
+          python facefusion.py headless-run \
+            --processors face_swapper face_enhancer \
+            --face-swapper-model "${{ inputs.model }}" \
+            --face-enhancer-model gpen_bfr_512 \
+            --face-enhancer-blend 80 \
+            --source-paths "../jobs/${{ inputs.job }}/source.jpg" \
+            --target-path "../jobs/${{ inputs.job }}/target.jpg" \
+            --output-path "../results/${{ inputs.job }}.png" \
+            --output-image-resolution 1280x1280 \
+            --execution-providers cpu
+
+      - name: commit
+        run: |
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          git add "results/${{ inputs.job }}.png"
+          git commit -m "result ${{ inputs.job }}"
+          git push
