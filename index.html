@@ -1,0 +1,138 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>faceswap</title>
+<style>
+  body{margin:0;background:#0b0b0e;color:#eee;font:14px system-ui;padding:20px}
+  main{max-width:720px;margin:0 auto}
+  input,select,button{font:14px inherit;padding:9px;border-radius:7px;
+    border:1px solid #2a2a33;background:#15151b;color:#eee;width:100%;box-sizing:border-box}
+  button{background:#7c3aed;border:0;font-weight:700;cursor:pointer;margin-top:14px}
+  button:disabled{background:#333}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+  label{border:1px dashed #333;border-radius:9px;padding:10px;min-height:130px;display:block;cursor:pointer;font-size:12px;color:#888}
+  img{width:100%;border-radius:7px;margin-top:6px}
+  #log{font:12px monospace;color:#6f7;margin-top:12px;white-space:pre-wrap}
+  h1{font-size:20px}
+</style>
+<main>
+  <h1>faceswap · facefusion</h1>
+  <div style="display:grid;gap:8px;margin-top:14px">
+    <input id="repo" placeholder="owner/repo (public)">
+    <input id="pat" type="password" placeholder="GitHub token">
+    <select id="model">
+      <option value="ghost_3_256">ghost_3 (best, Apache 2.0)</option>
+      <option value="inswapper_128">inswapper (fast)</option>
+      <option value="simswap_512_unofficial">simswap 512</option>
+    </select>
+  </div>
+  <div class="row">
+    <label>Photo to edit<input id="t" type="file" accept="image/*" hidden></label>
+    <label>Face to use<input id="s" type="file" accept="image/*" hidden></label>
+  </div>
+  <button id="go">Swap</button>
+  <div id="log"></div>
+  <div id="out"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const log = m => $('log').textContent = m;
+
+for (const id of ['repo','pat']) $(id).value = localStorage.getItem('gh_' + id) || '';
+
+for (const id of ['t','s']) {
+  $(id).parentElement.onclick = () => $(id).click();
+  $(id).onchange = () => {
+    const f = $(id).files[0];
+    if (!f) return;
+    const old = $(id).parentElement.querySelector('img');
+    if (old) old.remove();
+    const im = document.createElement('img');
+    im.src = URL.createObjectURL(f);
+    $(id).parentElement.appendChild(im);
+  };
+}
+
+const shrink = (f, max = 1280) => new Promise(res => {
+  const i = new Image();
+  i.onload = () => {
+    const k = Math.min(1, max / Math.max(i.width, i.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(i.width * k);
+    c.height = Math.round(i.height * k);
+    c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+    c.toBlob(res, 'image/jpeg', 0.92);
+  };
+  i.src = URL.createObjectURL(f);
+});
+
+const b64 = b => new Promise(r => {
+  const fr = new FileReader();
+  fr.onload = () => r(fr.result.split(',')[1]);
+  fr.readAsDataURL(b);
+});
+
+const api = (p, o = {}) => fetch('https://api.github.com/repos/' + $('repo').value + p, {
+  ...o,
+  headers: {
+    Authorization: 'Bearer ' + $('pat').value,
+    Accept: 'application/vnd.github+json',
+    'Content-Type': 'application/json',
+    ...(o.headers || {})
+  }
+});
+
+$('go').onclick = async () => {
+  const repo = $('repo').value.trim(), pat = $('pat').value.trim();
+  const tf = $('t').files[0], sf = $('s').files[0];
+  if (!repo || !pat || !tf || !sf) return log('repo, token aur dono photo chahiye');
+
+  localStorage.setItem('gh_repo', repo);
+  localStorage.setItem('gh_pat', pat);
+
+  $('go').disabled = true;
+  $('out').innerHTML = '';
+  const id = Date.now().toString(36);
+
+  try {
+    for (const [name, file] of [['target.jpg', tf], ['source.jpg', sf]]) {
+      log('upload ' + name + '…');
+      const r = await api('/contents/jobs/' + id + '/' + name, {
+        method: 'PUT',
+        body: JSON.stringify({ message: 'job ' + id, content: await b64(await shrink(file)) })
+      });
+      if (!r.ok) throw new Error(name + ' upload fail ' + r.status);
+    }
+
+    log('workflow start…');
+    const d = await api('/actions/workflows/swap.yml/dispatches', {
+      method: 'POST',
+      body: JSON.stringify({ ref: 'main', inputs: { job: id, model: $('model').value } })
+    });
+    if (!d.ok) throw new Error('dispatch fail ' + d.status);
+
+    const url = 'https://raw.githubusercontent.com/' + repo + '/main/results/' + id + '.png';
+    const t0 = Date.now();
+    log('chal raha hai…');
+
+    const poll = async () => {
+      if (Date.now() - t0 > 30 * 60000) { log('timeout'); $('go').disabled = false; return; }
+      try {
+        const h = await fetch(url + '?t=' + Date.now(), { method: 'HEAD' });
+        if (h.ok) {
+          log('done');
+          $('out').innerHTML = '<img src="' + url + '?t=' + Date.now() + '" style="width:100%;border-radius:9px;margin-top:12px">';
+          $('go').disabled = false;
+          return;
+        }
+      } catch (e) {}
+      log('waiting… ' + Math.round((Date.now() - t0) / 1000) + 's');
+      setTimeout(poll, 5000);
+    };
+    poll();
+  } catch (e) {
+    log(e.message);
+    $('go').disabled = false;
+  }
+};
+</script>
